@@ -1,0 +1,183 @@
+import json
+import datetime
+from typing import Optional, List
+from langchain_core.tools import tool
+from pydantic import BaseModel, Field
+from database import SessionLocal, InteractionLog, HCPProfile
+
+
+# ==========================================
+# TOOL 1: Log Interaction (MANDATORY)
+# ==========================================
+class LogInteractionInput(BaseModel):
+    hcp_name: str = Field(description="The name of the Healthcare Professional (e.g., 'Dr. Smith', 'Dr. Sharma').")
+    topics_discussed: str = Field(description="Summary of the medical topics, clinical trial efficacy, or products discussed.")
+    sentiment: str = Field(description="Observed or inferred HCP sentiment. Must be one of: 'Positive', 'Neutral', or 'Negative'.", default="Neutral")
+    interaction_type: str = Field(description="The type of interaction: 'Meeting', 'Virtual Call', 'Sample Drop', or 'Email / Phone'.", default="Meeting")
+    outcomes: Optional[str] = Field(None, description="Key agreements, physician feedback, or outcomes from the visit.")
+    follow_up_actions: Optional[str] = Field(None, description="Next steps, promised materials, or scheduled follow-up tasks.")
+    materials_shared: Optional[List[str]] = Field(default_factory=list, description="List of brochures, PDFs, or materials shared.")
+    samples_distributed: Optional[List[str]] = Field(default_factory=list, description="List of drug samples or sample packs left with the HCP.")
+
+@tool("log_interaction_tool", args_schema=LogInteractionInput)
+def log_interaction_tool(
+    hcp_name: str,
+    topics_discussed: str,
+    sentiment: str = "Neutral",
+    interaction_type: str = "Meeting",
+    outcomes: Optional[str] = None,
+    follow_up_actions: Optional[str] = None,
+    materials_shared: Optional[List[str]] = None,
+    samples_distributed: Optional[List[str]] = None
+) -> str:
+    """
+    Captures and logs a new HCP interaction into the CRM PostgreSQL database. 
+    Use this tool whenever the field rep describes a meeting, sample drop, or conversation.
+    """
+    db = SessionLocal()
+    try:
+        new_log = InteractionLog(
+            hcp_name=hcp_name,
+            interaction_type=interaction_type,
+            date=datetime.date.today().strftime("%Y-%m-%d"),
+            time=datetime.datetime.now().strftime("%H:%M"),
+            topics_discussed=topics_discussed,
+            sentiment=sentiment,
+            outcomes=outcomes,
+            follow_up_actions=follow_up_actions,
+            materials_shared=materials_shared or [],
+            samples_distributed=samples_distributed or [],
+            logging_method="Conversational AI"
+        )
+        db.add(new_log)
+        db.commit()
+        db.refresh(new_log)
+        return f"SUCCESS: Logged interaction #{new_log.id} for {hcp_name}. Sentiment recorded as '{sentiment}'."
+    except Exception as e:
+        db.rollback()
+        return f"ERROR: Failed to save interaction log to database: {str(e)}"
+    finally:
+        db.close()
+
+
+# ==========================================
+# TOOL 2: Edit Interaction (MANDATORY)
+# ==========================================
+class EditInteractionInput(BaseModel):
+    log_id: int = Field(description="The unique integer ID of the interaction log to modify.")
+    updated_sentiment: Optional[str] = Field(None, description="New sentiment value: 'Positive', 'Neutral', or 'Negative'.")
+    additional_topics: Optional[str] = Field(None, description="New discussion details to append to the existing notes.")
+    updated_follow_up: Optional[str] = Field(None, description="New or modified follow-up action items.")
+    updated_outcomes: Optional[str] = Field(None, description="New or modified outcomes.")
+
+@tool("edit_interaction_tool", args_schema=EditInteractionInput)
+def edit_interaction_tool(
+    log_id: int,
+    updated_sentiment: Optional[str] = None,
+    additional_topics: Optional[str] = None,
+    updated_follow_up: Optional[str] = None,
+    updated_outcomes: Optional[str] = None
+) -> str:
+    """
+    Modifies or updates an existing logged HCP interaction by its database ID.
+    Use this when the user asks to change sentiment, append notes, or update follow-ups for a past log.
+    """
+    db = SessionLocal()
+    try:
+        log = db.query(InteractionLog).filter(InteractionLog.id == log_id).first()
+        if not log:
+            return f"ERROR: Interaction Log ID #{log_id} was not found in the database."
+        
+        if updated_sentiment:
+            log.sentiment = updated_sentiment
+        if additional_topics:
+            log.topics_discussed = f"{log.topics_discussed or ''} | [UPDATE]: {additional_topics}".strip(" |")
+        if updated_follow_up:
+            log.follow_up_actions = updated_follow_up
+        if updated_outcomes:
+            log.outcomes = updated_outcomes
+            
+        db.commit()
+        return f"SUCCESS: Interaction Log ID #{log_id} has been successfully updated."
+    except Exception as e:
+        db.rollback()
+        return f"ERROR: Failed to update Log ID #{log_id}: {str(e)}"
+    finally:
+        db.close()
+
+
+# ==========================================
+# TOOL 3: Get HCP Profile Context
+# ==========================================
+class GetHCPProfileInput(BaseModel):
+    hcp_name: str = Field(description="The name or partial name of the prescriber (e.g., 'Smith', 'Sharma').")
+
+@tool("get_hcp_profile_tool", args_schema=GetHCPProfileInput)
+def get_hcp_profile_tool(hcp_name: str) -> str:
+    """
+    Retrieves prescriber background details (specialty, tier, hospital, preferences) from the database.
+    Use this tool before logging an interaction to gather context or check communication preferences.
+    """
+    db = SessionLocal()
+    try:
+        profile = db.query(HCPProfile).filter(HCPProfile.name.ilike(f"%{hcp_name}%")).first()
+        if not profile:
+            return f"No existing profile found for '{hcp_name}'. Treat as a new contact."
+        
+        info = {
+            "Name": profile.name,
+            "Specialty": profile.specialty,
+            "Tier": profile.tier,
+            "Hospital": profile.hospital,
+            "Notes & Preferences": profile.notes
+        }
+        return f"HCP Profile Found: {json.dumps(info)}"
+    except Exception as e:
+        return f"ERROR: Could not query HCP profile: {str(e)}"
+    finally:
+        db.close()
+
+
+# ==========================================
+# TOOL 4: Schedule Follow-Up Calendar Task
+# ==========================================
+class ScheduleFollowUpInput(BaseModel):
+    hcp_name: str = Field(description="The name of the HCP for the follow-up.")
+    task_description: str = Field(description="What needs to be done (e.g., 'Send clinical trial PDF', 'Visit clinic').")
+    target_date: str = Field(description="The date or timeframe for the task (e.g., 'Next Monday', '2025-04-26', 'in 2 weeks').")
+
+@tool("schedule_follow_up_tool", args_schema=ScheduleFollowUpInput)
+def schedule_follow_up_tool(hcp_name: str, task_description: str, target_date: str) -> str:
+    """
+    Schedules a follow-up reminder or task in the field representative's CRM calendar.
+    Use this whenever a commitment or future meeting is mentioned in the chat.
+    """
+    # In a live enterprise CRM, this triggers MS Graph/Google Calendar APIs or writes to a Tasks table.
+    return f"SCHEDULED TASK: '{task_description}' with Dr. {hcp_name} booked for [{target_date}] in the rep's calendar schedule."
+
+
+# ==========================================
+# TOOL 5: Fetch Product Collateral / Brochures
+# ==========================================
+class FetchCollateralInput(BaseModel):
+    product_name: str = Field(description="The pharmaceutical product or trial name (e.g., 'OncoBoost', 'CardioPlus', 'NeuroCalm').")
+
+@tool("fetch_product_collateral_tool", args_schema=FetchCollateralInput)
+def fetch_product_collateral_tool(product_name: str) -> str:
+    """
+    Searches the life sciences digital document repository for approved detailing sheets, brochures, or clinical trial PDFs.
+    Use this when an HCP requests clinical data or brochures to share with them.
+    """
+    collateral_db = {
+        "oncoboost": "https://portal.lifesciences-crm.com/docs/OncoBoost_PhaseIII_Efficacy_Report.pdf",
+        "cardioplus": "https://portal.lifesciences-crm.com/docs/CardioPlus_Dosing_Guidelines_2026.pdf",
+        "neurocalm": "https://portal.lifesciences-crm.com/docs/NeuroCalm_Safety_Profile_Brochure.pdf",
+        "product x": "https://portal.lifesciences-crm.com/docs/ProductX_Clinical_Overview.pdf"
+    }
+    
+    clean_name = product_name.lower().strip()
+    for key, url in collateral_db.items():
+        if key in clean_name or clean_name in key:
+            return f"FOUND COLLATERAL for '{product_name}': Approved PDF link -> {url}"
+            
+    return f"No specific digital collateral found matching '{product_name}'. Suggest sharing the general product catalog."

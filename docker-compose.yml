@@ -1,0 +1,62 @@
+version: '3.8'
+
+services:
+  # 1. PostgreSQL Database Service
+  postgres_db:
+    image: postgres:15-alpine
+    container_name: crm_postgres_db
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password123
+      POSTGRES_DB: crm_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d crm_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # 2. FastAPI + LangGraph Backend Service
+  fastapi_backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: crm_fastapi_backend
+    restart: always
+    ports:
+      - "8000:8000"
+    environment:
+      # Notice the hostname is 'postgres_db' matching the service name above
+      DATABASE_URL: "postgresql://postgres:password123@postgres_db:5432/crm_db"
+      # Insert your actual Groq API Key here
+      GROQ_API_KEY: "gsk_your_groq_api_token_here"
+    depends_on:
+      postgres_db:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app # Enables live code reloading when you edit backend files
+
+  # 3. React + Vite Frontend Service
+  react_frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: crm_react_frontend
+    restart: always
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_BASE_URL=http://localhost:8000
+    depends_on:
+      - fastapi_backend
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules # Prevents local node_modules from overwriting container modules
+
+# Persistent Volume for PostgreSQL data storage
+volumes:
+  postgres_data:

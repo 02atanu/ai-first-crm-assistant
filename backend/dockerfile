@@ -1,0 +1,30 @@
+# Use official lightweight Python 3.10 image
+FROM python:3.10-slim
+
+# Set working directory inside the container
+WORKDIR /app
+
+# Prevent Python from writing .pyc bytecode files and force stdout/stderr streams to be unbuffered
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
+# Install system dependencies required for building PostgreSQL database drivers
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc \
+    libpq-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy requirements file first to leverage Docker's layer caching mechanism
+COPY requirements.txt .
+
+# Install Python dependencies without storing terminal cache to reduce image size
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Copy all remaining backend codebase files into the container
+COPY . .
+
+# Expose port 8000 for FastAPI
+EXPOSE 8000
+
+# Launch the FastAPI server using Uvicorn bound to all interfaces
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

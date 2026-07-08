@@ -1,0 +1,33 @@
+# ==========================================
+# PYTHON / BACKEND IGNORES
+# ==========================================
+venv/
+.venv/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.db
+
+# ==========================================
+# NODE / FRONTEND IGNORES
+# ==========================================
+node_modules/
+dist/
+build/
+npm-debug.log*
+yarn-error.log*
+package-lock.json
+yarn.lock
+
+# ==========================================
+# GIT & SYSTEM FILES
+# ==========================================
+.git/
+.gitignore
+.env
+*.env
+.DS_Store
+Thumbs.db
