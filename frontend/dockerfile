@@ -1,20 +1,18 @@
-# Use official lightweight Node.js 18 image
-FROM node:18-alpine
+FROM node:20-slim
 
-# Set the working directory inside the container
 WORKDIR /app
 
-# Copy package management files first to leverage Docker layer caching
-COPY package*.json ./
+# Copy ONLY package.json to prevent Windows lockfile conflicts
+COPY package.json ./
 
-# Install Node dependencies cleanly
-RUN npm install
+# 1. Force npm to install optional dependencies targeting Linux x64
+# 2. Explicitly install the exact missing Rolldown Linux binding so npm cannot skip it
+RUN npm install --os=linux --cpu=x64 --include=optional && \
+    npm install @rolldown/binding-linux-x64-gnu --save-optional
 
-# Copy all remaining React/Vite source code into the container
+# Copy the remaining React source code
 COPY . .
 
-# Expose port 3000 to match our docker-compose routing
 EXPOSE 3000
 
-# Launch the Vite development server bound to all network interfaces
 CMD ["npm", "run", "dev"]

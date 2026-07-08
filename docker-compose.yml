@@ -29,11 +29,11 @@ services:
     restart: always
     ports:
       - "8000:8000"
+    env_file:
+      - .env
     environment:
       # Notice the hostname is 'postgres_db' matching the service name above
       DATABASE_URL: "postgresql://postgres:password123@postgres_db:5432/crm_db"
-      # Insert your actual Groq API Key here
-      GROQ_API_KEY: "gsk_your_groq_api_token_here"
     depends_on:
       postgres_db:
         condition: service_healthy

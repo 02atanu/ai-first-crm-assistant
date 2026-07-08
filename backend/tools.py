@@ -9,15 +9,20 @@ from database import SessionLocal, InteractionLog, HCPProfile
 # ==========================================
 # TOOL 1: Log Interaction (MANDATORY)
 # ==========================================
+from typing import List, Optional, Union
+from pydantic import BaseModel, Field
+
 class LogInteractionInput(BaseModel):
-    hcp_name: str = Field(description="The name of the Healthcare Professional (e.g., 'Dr. Smith', 'Dr. Sharma').")
-    topics_discussed: str = Field(description="Summary of the medical topics, clinical trial efficacy, or products discussed.")
-    sentiment: str = Field(description="Observed or inferred HCP sentiment. Must be one of: 'Positive', 'Neutral', or 'Negative'.", default="Neutral")
-    interaction_type: str = Field(description="The type of interaction: 'Meeting', 'Virtual Call', 'Sample Drop', or 'Email / Phone'.", default="Meeting")
-    outcomes: Optional[str] = Field(None, description="Key agreements, physician feedback, or outcomes from the visit.")
-    follow_up_actions: Optional[str] = Field(None, description="Next steps, promised materials, or scheduled follow-up tasks.")
-    materials_shared: Optional[List[str]] = Field(default_factory=list, description="List of brochures, PDFs, or materials shared.")
-    samples_distributed: Optional[List[str]] = Field(default_factory=list, description="List of drug samples or sample packs left with the HCP.")
+    hcp_name: str = Field(description="Name of the HCP (e.g. Dr. Sharma)")
+    topics_discussed: str = Field(description="Summary of clinical topics or products discussed")
+    sentiment: Optional[str] = Field(default="Neutral", description="Observed sentiment: Positive, Neutral, or Negative")
+    interaction_type: Optional[str] = Field(default="Meeting", description="Type: Meeting, Virtual Call, Sample Drop, Email / Phone")
+    outcomes: Optional[str] = Field(default=None, description="Agreed outcomes or next steps")
+    follow_up_actions: Optional[str] = Field(default=None, description="Tasks or follow-up actions required")
+    
+    # ⚠️ ADD Union[List[str], str] HERE so Pydantic never crashes when Groq sends a string!
+    materials_shared: Optional[Union[List[str], str]] = Field(default=None, description="List of brochures/materials shared. Pass empty list [] if none.")
+    samples_distributed: Optional[Union[List[str], str]] = Field(default=None, description="List of samples left with HCP. Pass empty list [] if none.")
 
 @tool("log_interaction_tool", args_schema=LogInteractionInput)
 def log_interaction_tool(

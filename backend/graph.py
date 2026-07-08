@@ -18,7 +18,7 @@ from tools import (
 # Ensure Groq API Key is available in the environment
 # In Docker, this is passed via docker-compose.yml
 if not os.getenv("GROQ_API_KEY"):
-    os.environ["GROQ_API_KEY"] = "gsk_your_groq_api_token_here"
+    raise ValueError("Groq api key not found in the environment")
 
 # List of all tools available to the LangGraph agent
 crm_tools = [
@@ -61,6 +61,9 @@ When a field rep chats with you or submits unstructured notes:
 4. If the rep mentions promising a document, invoke `fetch_product_collateral_tool` to find the link.
 5. If future meetings or tasks are mentioned, invoke `schedule_follow_up_tool`.
 6. If the rep asks to modify a past record, invoke `edit_interaction_tool`.
+
+CRITICAL TOOL CALLING RULE:
+When calling `log_interaction_tool`, if optional fields like `materials_shared` or `samples_distributed` were not mentioned in the chat, pass an empty list `[]`. NEVER pass the text string "null" or "None".
 
 MANDATORY OUTPUT FORMATTING:
 At the very end of every response, you MUST generate 2 to 3 smart, context-aware follow-up action suggestions based on the conversation you just had. You must format them strictly at the bottom of your text like this:

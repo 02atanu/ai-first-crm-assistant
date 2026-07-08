@@ -1,11 +1,26 @@
 import React, { useState } from 'react';
 import { useSelector, useDispatch } from 'react-redux';
-import { updateFormField, appendFollowUpAction, sendChatMessage, submitStructuredLog } from '../store/interactionSlice';
+import { 
+  updateFormField, 
+  appendFollowUpAction, 
+  sendChatMessage, 
+  submitStructuredLog,
+  addMaterial,
+  removeMaterial,
+  addSample,
+  removeSample
+} from '../store/interactionSlice';
 
 export default function LogInteractionScreen() {
   const dispatch = useDispatch();
   const { formData, aiSuggestions, chatMessages, status } = useSelector((state) => state.interaction);
+  
   const [chatInput, setChatInput] = useState('');
+  // Local state for toggling form item inputs
+  const [showMaterialInput, setShowMaterialInput] = useState(false);
+  const [materialText, setMaterialText] = useState('');
+  const [showSampleInput, setShowSampleInput] = useState(false);
+  const [sampleText, setSampleText] = useState('');
 
   const handleInputChange = (field, value) => {
     dispatch(updateFormField({ field, value }));
@@ -21,6 +36,22 @@ export default function LogInteractionScreen() {
   const handleFormSubmit = (e) => {
     e.preventDefault();
     dispatch(submitStructuredLog(formData));
+  };
+
+  const handleAddMaterial = () => {
+    if (materialText.trim()) {
+      dispatch(addMaterial(materialText.trim()));
+      setMaterialText('');
+      setShowMaterialInput(false);
+    }
+  };
+
+  const handleAddSample = () => {
+    if (sampleText.trim()) {
+      dispatch(addSample(sampleText.trim()));
+      setSampleText('');
+      setShowSampleInput(false);
+    }
   };
 
   return (
@@ -110,31 +141,98 @@ export default function LogInteractionScreen() {
             ✨ Summarize from Voice Note (Requires Consent)
           </button>
 
+          {/* ================= INTERACTIVE MATERIALS & SAMPLES SECTION ================= */}
           <div className="form-group">
             <label className="form-label" style={{ marginBottom: '0.5rem' }}>
               Materials Shared / Samples Distributed
             </label>
             
             {/* Materials Shared Box */}
-            <div style={{ border: '1px solid #cbd5e1', borderRadius: '0.5rem', padding: '0.75rem', marginBottom: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
+            <div style={{ border: '1px solid #cbd5e1', borderRadius: '0.5rem', padding: '0.75rem', marginBottom: '0.75rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
                 <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Materials Shared</div>
-                <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontStyle: 'italic' }}>
-                  {formData.materialsShared.length > 0 ? formData.materialsShared.join(', ') : 'No materials added.'}
-                </div>
+                <button 
+                  type="button" 
+                  className="btn-action"
+                  onClick={() => setShowMaterialInput(!showMaterialInput)}
+                >
+                  🔍 Search/Add
+                </button>
               </div>
-              <button type="button" className="btn-action">🔍 Search/Add</button>
+
+              {/* Render added materials as tag pills */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: showMaterialInput ? '0.5rem' : '0' }}>
+                {formData.materialsShared.length > 0 ? (
+                  formData.materialsShared.map((item, idx) => (
+                    <span key={idx} style={{ background: '#e2e8f0', color: '#1e293b', fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 500 }}>
+                      {item}
+                      <button type="button" onClick={() => dispatch(removeMaterial(item))} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontWeight: 'bold', color: '#64748b' }}>×</button>
+                    </span>
+                  ))
+                ) : (
+                  !showMaterialInput && <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontStyle: 'italic' }}>No materials added.</div>
+                )}
+              </div>
+
+              {/* Toggleable input for adding new materials */}
+              {showMaterialInput && (
+                <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+                  <input 
+                    type="text" 
+                    className="form-input" 
+                    placeholder="e.g., OncoBoost Phase III Brochure" 
+                    value={materialText} 
+                    onChange={(e) => setMaterialText(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddMaterial())}
+                    style={{ padding: '0.4rem 0.6rem', fontSize: '0.8rem' }}
+                  />
+                  <button type="button" onClick={handleAddMaterial} style={{ background: '#3b82f6', color: '#fff', border: 'none', borderRadius: '0.375rem', padding: '0 0.75rem', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}>Add</button>
+                </div>
+              )}
             </div>
 
             {/* Samples Distributed Box */}
-            <div style={{ border: '1px solid #cbd5e1', borderRadius: '0.5rem', padding: '0.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div>
+            <div style={{ border: '1px solid #cbd5e1', borderRadius: '0.5rem', padding: '0.75rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
                 <div style={{ fontSize: '0.85rem', fontWeight: 600 }}>Samples Distributed</div>
-                <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontStyle: 'italic' }}>
-                  {formData.samplesDistributed.length > 0 ? formData.samplesDistributed.join(', ') : 'No samples added.'}
-                </div>
+                <button 
+                  type="button" 
+                  className="btn-action"
+                  onClick={() => setShowSampleInput(!showSampleInput)}
+                >
+                  📦 Add Sample
+                </button>
               </div>
-              <button type="button" className="btn-action">📦 Add Sample</button>
+
+              {/* Render added samples as tag pills */}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', marginBottom: showSampleInput ? '0.5rem' : '0' }}>
+                {formData.samplesDistributed.length > 0 ? (
+                  formData.samplesDistributed.map((item, idx) => (
+                    <span key={idx} style={{ background: '#dbeafe', color: '#1e40af', fontSize: '0.75rem', padding: '0.2rem 0.5rem', borderRadius: '0.25rem', display: 'flex', alignItems: 'center', gap: '0.35rem', fontWeight: 500 }}>
+                      {item}
+                      <button type="button" onClick={() => dispatch(removeSample(item))} style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontWeight: 'bold', color: '#3b82f6' }}>×</button>
+                    </span>
+                  ))
+                ) : (
+                  !showSampleInput && <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontStyle: 'italic' }}>No samples added.</div>
+                )}
+              </div>
+
+              {/* Toggleable input for adding new samples */}
+              {showSampleInput && (
+                <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
+                  <input 
+                    type="text" 
+                    className="form-input" 
+                    placeholder="e.g., 5 Boxes CardioPlus 10mg" 
+                    value={sampleText} 
+                    onChange={(e) => setSampleText(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddSample())}
+                    style={{ padding: '0.4rem 0.6rem', fontSize: '0.8rem' }}
+                  />
+                  <button type="button" onClick={handleAddSample} style={{ background: '#3b82f6', color: '#fff', border: 'none', borderRadius: '0.375rem', padding: '0 0.75rem', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}>Add</button>
+                </div>
+              )}
             </div>
           </div>
 
