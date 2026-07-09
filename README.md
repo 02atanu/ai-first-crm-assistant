@@ -51,5 +51,5 @@ This project is fully containerized. You do not need to install Python, Node.js,
 
 ### 1. Clone the Repository
 ```bash
-git clone [https://github.com/yourusername/ai-first-crm-assistant.git](https://github.com/yourusername/ai-first-crm-assistant.git)
+git clone [https://github.com/02atanu/ai-first-crm-assistant.git](https://github.com/02atanu/ai-first-crm-assistant.git)
 cd ai-first-crm-assistant
