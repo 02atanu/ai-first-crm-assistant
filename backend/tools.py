@@ -1,30 +1,42 @@
 import json
 import datetime
-from typing import Optional, List
+from typing import Optional, List, Union
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 from database import SessionLocal, InteractionLog, HCPProfile
 
+# =====================================================================
+# HELPER FUNCTION: UNIVERSAL JUNK & BRACKET CLEANER
+# =====================================================================
+def clean_list_input(val: Union[List[str], str, None]) -> List[str]:
+    """Safely converts LLM string inputs or dirty lists into clean Python lists, stripping literal '[]' brackets."""
+    if not val:
+        return []
+    if isinstance(val, str):
+        cleaned = val.strip()
+        if cleaned.lower() in ["null", "none", "n/a", "", "empty", "[]", "['']", '""', "''", "0"]:
+            return []
+        return [cleaned]
+    elif isinstance(val, list):
+        return [str(item).strip() for item in val if str(item).strip().lower() not in ["null", "none", "n/a", "", "[]", "['']", '""', "''"]]
+    return []
 
-# ==========================================
+
+# =====================================================================
 # TOOL 1: Log Interaction (MANDATORY)
-# ==========================================
-from typing import List, Optional, Union
-from pydantic import BaseModel, Field
-
+# =====================================================================
 class LogInteractionInput(BaseModel):
     hcp_name: str = Field(description="Name of the HCP (e.g. Dr. Sharma)")
     topics_discussed: str = Field(description="Summary of clinical topics or products discussed")
     sentiment: Optional[str] = Field(default="Neutral", description="Observed sentiment: Positive, Neutral, or Negative")
     interaction_type: Optional[str] = Field(default="Meeting", description="Type: Meeting, Virtual Call, Sample Drop, Email / Phone")
+    attendees: Optional[str] = Field(default=None, description="Names of other doctors or staff who attended the meeting")
     outcomes: Optional[str] = Field(default=None, description="Agreed outcomes or next steps")
     follow_up_actions: Optional[str] = Field(default=None, description="Tasks or follow-up actions required")
     is_correction: Optional[bool] = Field(
         default=False, 
-        description="Set to True ONLY if the user is explicitly correcting, changing, replacing, or removing a previously stated detail (e.g., 'actually change name to Dr. Patel', 'remove brochure', 'sentiment was negative not positive')."
+        description="Set to True ONLY if the user is explicitly correcting, changing, replacing, or removing a previously stated detail."
     )
-    
-    # ⚠️ ADD Union[List[str], str] HERE so Pydantic never crashes when Groq sends a string!
     materials_shared: Optional[Union[List[str], str]] = Field(default=None, description="List of brochures/materials shared. Pass empty list [] if none.")
     samples_distributed: Optional[Union[List[str], str]] = Field(default=None, description="List of samples left with HCP. Pass empty list [] if none.")
 
@@ -34,6 +46,7 @@ def log_interaction_tool(
     topics_discussed: str,
     sentiment: str = "Neutral",
     interaction_type: str = "Meeting",
+    attendees: Optional[str] = None,
     outcomes: Optional[str] = None,
     follow_up_actions: Optional[str] = None,
     materials_shared: Optional[Union[List[str], str]] = None,
@@ -44,41 +57,9 @@ def log_interaction_tool(
     Captures and logs a new HCP interaction into the CRM PostgreSQL database. 
     Use this tool whenever the field rep describes a meeting, sample drop, or conversation.
     """
-    # =========================================================================
-    # 1. SANITIZE LLM INPUTS BEFORE DATABASE INSERTION
-    # =========================================================================
-    
-    # Clean up materials_shared (if LLM passed string "null" or a single item like "Brochure.pdf")
-    if isinstance(materials_shared, str):
-        if materials_shared.strip().lower() in ["null", "none", "n/a", "", "empty", "0"]:
-            clean_materials = []
-        else:
-            clean_materials = [materials_shared.strip()]
-    elif isinstance(materials_shared, list):
-        clean_materials = [str(item) for item in materials_shared if str(item).strip().lower() not in ["null", "none", "n/a"]]
-    else:
-        clean_materials = []
+    clean_materials = clean_list_input(materials_shared)
+    clean_samples = clean_list_input(samples_distributed)
 
-    # Clean up samples_distributed (if LLM passed string "null")
-    if isinstance(samples_distributed, str):
-        if samples_distributed.strip().lower() in ["null", "none", "n/a", "", "empty", "0"]:
-            clean_samples = []
-        else:
-            clean_samples = [samples_distributed.strip()]
-    elif isinstance(samples_distributed, list):
-        clean_samples = [str(item) for item in samples_distributed if str(item).strip().lower() not in ["null", "none", "n/a"]]
-    else:
-        clean_samples = []
-
-    # Clean up text fields if LLM typed "null" as a literal string
-    if outcomes and outcomes.strip().lower() in ["null", "none", "n/a"]:
-        outcomes = ""
-    if follow_up_actions and follow_up_actions.strip().lower() in ["null", "none", "n/a"]:
-        follow_up_actions = ""
-
-    # =========================================================================
-    # 2. DATABASE INSERTION LOGIC
-    # =========================================================================
     db = SessionLocal()
     try:
         new_log = InteractionLog(
@@ -88,8 +69,9 @@ def log_interaction_tool(
             time=datetime.datetime.now().strftime("%H:%M"),
             topics_discussed=topics_discussed,
             sentiment=sentiment,
-            outcomes=outcomes or "",
-            follow_up_actions=follow_up_actions or "",
+            attendees=attendees if attendees and attendees.lower() not in ["null", "none", "[]"] else "",
+            outcomes=outcomes if outcomes and outcomes.lower() not in ["null", "none", "[]"] else "",
+            follow_up_actions=follow_up_actions if follow_up_actions and follow_up_actions.lower() not in ["null", "none", "[]"] else "",
             materials_shared=clean_materials,
             samples_distributed=clean_samples,
             logging_method="Conversational AI"
@@ -105,55 +87,86 @@ def log_interaction_tool(
         db.close()
 
 
-# ==========================================
+# =====================================================================
 # TOOL 2: Edit Interaction (MANDATORY)
-# ==========================================
+# =====================================================================
 class EditInteractionInput(BaseModel):
-    log_id: int = Field(description="The unique integer ID of the interaction log to modify.")
-    updated_sentiment: Optional[str] = Field(None, description="New sentiment value: 'Positive', 'Neutral', or 'Negative'.")
-    additional_topics: Optional[str] = Field(None, description="New discussion details to append to the existing notes.")
-    updated_follow_up: Optional[str] = Field(None, description="New or modified follow-up action items.")
-    updated_outcomes: Optional[str] = Field(None, description="New or modified outcomes.")
+    log_id: Optional[Union[int, str]] = Field(default=None, description="ID of the log to edit. Pass None or 'latest' to edit the most recent log.")
+    updated_hcp_name: Optional[str] = Field(default=None, description="Updated primary HCP Name if correcting")
+    updated_attendees: Optional[str] = Field(default=None, description="Updated secondary attendees list")
+    updated_sentiment: Optional[str] = Field(default=None, description="Updated sentiment: Positive, Neutral, or Negative")
+    updated_topics: Optional[str] = Field(default=None, description="Updated topics discussed")
+    updated_outcomes: Optional[str] = Field(default=None, description="Updated agreed outcomes or next steps")
+    updated_follow_up_actions: Optional[str] = Field(default=None, description="Updated follow-up actions or tasks")
+    updated_materials_shared: Optional[Union[List[str], str]] = Field(default=None, description="Updated materials shared")
+    updated_samples_distributed: Optional[Union[List[str], str]] = Field(default=None, description="Updated samples distributed")
+    is_correction: bool = Field(default=True, description="Set to True when modifying existing data")
 
 @tool("edit_interaction_tool", args_schema=EditInteractionInput)
 def edit_interaction_tool(
-    log_id: int,
+    log_id: Optional[Union[int, str]] = None,
+    updated_hcp_name: Optional[str] = None,
+    updated_attendees: Optional[str] = None,
     updated_sentiment: Optional[str] = None,
-    additional_topics: Optional[str] = None,
-    updated_follow_up: Optional[str] = None,
-    updated_outcomes: Optional[str] = None
+    updated_topics: Optional[str] = None,
+    updated_outcomes: Optional[str] = None,
+    updated_follow_up_actions: Optional[str] = None,
+    updated_materials_shared: Optional[Union[List[str], str]] = None,
+    updated_samples_distributed: Optional[Union[List[str], str]] = None,
+    is_correction: bool = True
 ) -> str:
-    """
-    Modifies or updates an existing logged HCP interaction by its database ID.
-    Use this when the user asks to change sentiment, append notes, or update follow-ups for a past log.
-    """
+    """Modifies or updates an existing interaction log in the database."""
+    
+    clean_id = None
+    if log_id is not None:
+        try:
+            clean_id = int(str(log_id).strip())
+        except ValueError:
+            clean_id = None
+
     db = SessionLocal()
     try:
-        log = db.query(InteractionLog).filter(InteractionLog.id == log_id).first()
-        if not log:
-            return f"ERROR: Interaction Log ID #{log_id} was not found in the database."
-        
-        if updated_sentiment:
-            log.sentiment = updated_sentiment
-        if additional_topics:
-            log.topics_discussed = f"{log.topics_discussed or ''} | [UPDATE]: {additional_topics}".strip(" |")
-        if updated_follow_up:
-            log.follow_up_actions = updated_follow_up
-        if updated_outcomes:
-            log.outcomes = updated_outcomes
+        if not clean_id:
+            log_entry = db.query(InteractionLog).order_by(InteractionLog.id.desc()).first()
+        else:
+            log_entry = db.query(InteractionLog).filter(InteractionLog.id == clean_id).first()
             
+        if not log_entry:
+            return "ERROR: No interaction log found to edit."
+
+        # Apply updates if valid non-junk strings were passed
+        if updated_hcp_name and updated_hcp_name.lower() not in ["null", "none", "[]"]:
+            log_entry.hcp_name = updated_hcp_name
+        if updated_attendees and updated_attendees.lower() not in ["null", "none", "[]"]:
+            log_entry.attendees = updated_attendees
+        if updated_sentiment and updated_sentiment.lower() not in ["null", "none", "[]"]:
+            log_entry.sentiment = updated_sentiment
+        if updated_topics and updated_topics.lower() not in ["null", "none", "[]"]:
+            log_entry.topics_discussed = updated_topics
+        if updated_outcomes and updated_outcomes.lower() not in ["null", "none", "[]"]:
+            log_entry.outcomes = updated_outcomes
+        if updated_follow_up_actions and updated_follow_up_actions.lower() not in ["null", "none", "[]"]:
+            log_entry.follow_up_actions = updated_follow_up_actions
+            
+        if updated_materials_shared is not None:
+            log_entry.materials_shared = clean_list_input(updated_materials_shared)
+        if updated_samples_distributed is not None:
+            log_entry.samples_distributed = clean_list_input(updated_samples_distributed)
+
         db.commit()
-        return f"SUCCESS: Interaction Log ID #{log_id} has been successfully updated."
+        db.refresh(log_entry)
+        # CRITICAL FIX: Explicitly returning active HCP name prevents AI memory hallucinations!
+        return f"SUCCESS: Updated interaction log #{log_entry.id}. Active HCP Name is now strictly recorded as: '{log_entry.hcp_name}'."
     except Exception as e:
         db.rollback()
-        return f"ERROR: Failed to update Log ID #{log_id}: {str(e)}"
+        return f"ERROR: Failed to update database: {str(e)}"
     finally:
         db.close()
 
 
-# ==========================================
+# =====================================================================
 # TOOL 3: Get HCP Profile Context
-# ==========================================
+# =====================================================================
 class GetHCPProfileInput(BaseModel):
     hcp_name: str = Field(description="The name or partial name of the prescriber (e.g., 'Smith', 'Sharma').")
 
@@ -183,9 +196,9 @@ def get_hcp_profile_tool(hcp_name: str) -> str:
         db.close()
 
 
-# ==========================================
+# =====================================================================
 # TOOL 4: Schedule Follow-Up Calendar Task
-# ==========================================
+# =====================================================================
 class ScheduleFollowUpInput(BaseModel):
     hcp_name: str = Field(description="The name of the HCP for the follow-up.")
     task_description: str = Field(description="What needs to be done (e.g., 'Send clinical trial PDF', 'Visit clinic').")
@@ -197,13 +210,12 @@ def schedule_follow_up_tool(hcp_name: str, task_description: str, target_date: s
     Schedules a follow-up reminder or task in the field representative's CRM calendar.
     Use this whenever a commitment or future meeting is mentioned in the chat.
     """
-    # In a live enterprise CRM, this triggers MS Graph/Google Calendar APIs or writes to a Tasks table.
     return f"SCHEDULED TASK: '{task_description}' with Dr. {hcp_name} booked for [{target_date}] in the rep's calendar schedule."
 
 
-# ==========================================
+# =====================================================================
 # TOOL 5: Fetch Product Collateral / Brochures
-# ==========================================
+# =====================================================================
 class FetchCollateralInput(BaseModel):
     product_name: str = Field(description="The pharmaceutical product or trial name (e.g., 'OncoBoost', 'CardioPlus', 'NeuroCalm').")
 
