@@ -151,68 +151,129 @@ const interactionSlice = createSlice({
         state.chatMessages.push({ sender: 'user', text: action.payload.userMsg });
         
         const rawAiText = action.payload.aiMsg;
-        const ext = action.payload.extractedData;
+        const ext = action.payload.extractedData || {};
         const userText = action.payload.userMsg;
         const lowerMsg = userText.toLowerCase();
 
+        // Helper: returns true if string is junk/default fallback from LLM
+        const isJunk = (val) => !val || ['not provided', 'unknown', 'null', 'none', 'n/a', '', '0'].includes(String(val).trim().toLowerCase());
+
         // =================================================================
-        // 1. AUTO-FILL FORM FROM BACKEND LANGGRAPH TOOL EXTRACTIONS
+        // 1. INTENT DETECTION: IS THIS A CORRECTION OR REMOVAL?
         // =================================================================
-        if (ext.hcp_name || ext.hcpName || ext.name) {
-          state.formData.hcpName = ext.hcp_name || ext.hcpName || ext.name;
+        const isCorrection = ext.is_correction || lowerMsg.includes('change') || lowerMsg.includes('actually') || lowerMsg.includes('replace') || lowerMsg.includes('instead') || lowerMsg.includes('wrong') || lowerMsg.includes('update') || lowerMsg.includes('modify');
+        const isRemoval = lowerMsg.includes('remove') || lowerMsg.includes('delete') || lowerMsg.includes("didn't") || lowerMsg.includes('did not') || lowerMsg.includes('clear') || lowerMsg.includes('take off');
+
+        // =================================================================
+        // 2. DELETION / REMOVAL MODE
+        // =================================================================
+        if (isRemoval) {
+          // Remove from Samples array
+          if (lowerMsg.includes('sample') || lowerMsg.includes('tablet') || lowerMsg.includes('box') || ext.samples_distributed) {
+            const toRemove = Array.isArray(ext.samples_distributed) ? ext.samples_distributed : [ext.samples_distributed || userText];
+            state.formData.samplesDistributed = state.formData.samplesDistributed.filter(
+              (item) => !toRemove.some((r) => String(r) && (item.toLowerCase().includes(String(r).toLowerCase()) || lowerMsg.includes(item.toLowerCase())))
+            );
+          }
+          // Remove from Materials array
+          if (lowerMsg.includes('material') || lowerMsg.includes('brochure') || lowerMsg.includes('pdf') || ext.materials_shared) {
+            const toRemove = Array.isArray(ext.materials_shared) ? ext.materials_shared : [ext.materials_shared || userText];
+            state.formData.materialsShared = state.formData.materialsShared.filter(
+              (item) => !toRemove.some((r) => String(r) && (item.toLowerCase().includes(String(r).toLowerCase()) || lowerMsg.includes(item.toLowerCase())))
+            );
+          }
+          // Clear text fields if explicitly asked
+          if (lowerMsg.includes('topic') || lowerMsg.includes('discussion')) state.formData.topicsDiscussed = '';
+          if (lowerMsg.includes('attendee')) state.formData.attendees = '';
         }
-        if (ext.topics || ext.topics_discussed || ext.topicsDiscussed) {
-          state.formData.topicsDiscussed = ext.topics || ext.topics_discussed || ext.topicsDiscussed;
+
+        // =================================================================
+        // 3. OVERWRITE vs. APPEND MERGING LOGIC
+        // =================================================================
+        
+        // HCP Name: If correction mode is active, OVERWRITE. Otherwise, only fill if empty!
+        const incomingName = ext.hcp_name || ext.hcpName || ext.name;
+        if (!isJunk(incomingName)) {
+          if (isCorrection && (lowerMsg.includes('name') || lowerMsg.includes('dr') || lowerMsg.includes('doctor'))) {
+            state.formData.hcpName = incomingName; // Overwrite!
+          } else if (state.formData.hcpName && (lowerMsg.includes('attend') || lowerMsg.includes('also') || lowerMsg.includes('with'))) {
+            const curAtt = state.formData.attendees;
+            if (!curAtt.includes(incomingName)) state.formData.attendees = curAtt ? `${curAtt}, ${incomingName}` : incomingName;
+          } else if (!state.formData.hcpName) {
+            state.formData.hcpName = incomingName;
+          }
         }
-        if (ext.outcomes) {
-          state.formData.outcomes = ext.outcomes;
+
+        // Attendees: Overwrite on correction, otherwise append
+        const incomingAtt = ext.attendees || ext.other_attendees;
+        if (!isJunk(incomingAtt)) {
+          if (isCorrection && lowerMsg.includes('attendee')) {
+            state.formData.attendees = incomingAtt;
+          } else {
+            const curAtt = state.formData.attendees;
+            if (!curAtt.includes(incomingAtt)) state.formData.attendees = curAtt ? `${curAtt}, ${incomingAtt}` : incomingAtt;
+          }
         }
-        if (ext.follow_up_actions || ext.followUpActions) {
-          state.formData.followUpActions = ext.follow_up_actions || ext.followUpActions;
+
+        // Topics Discussed: Overwrite on correction, otherwise append
+        const incomingTopics = ext.topics || ext.topics_discussed || ext.topicsDiscussed;
+        if (!isJunk(incomingTopics)) {
+          if (isCorrection && (lowerMsg.includes('topic') || lowerMsg.includes('discuss'))) {
+            state.formData.topicsDiscussed = incomingTopics; // Replace text!
+          } else if (!state.formData.topicsDiscussed) {
+            state.formData.topicsDiscussed = incomingTopics;
+          } else if (!state.formData.topicsDiscussed.toLowerCase().includes(incomingTopics.toLowerCase())) {
+            state.formData.topicsDiscussed += `\n• ${incomingTopics}`;
+          }
         }
-        if (ext.materials_shared || ext.materialsShared) {
+
+        // Sentiment: Always allow explicit sentiment updates or corrections to overwrite!
+        const incomingSent = ext.sentiment;
+        if (!isJunk(incomingSent)) {
+          if (isCorrection || lowerMsg.includes('positive') || lowerMsg.includes('negative') || lowerMsg.includes('neutral')) {
+            state.formData.sentiment = incomingSent;
+          } else if (incomingSent !== 'Neutral' || state.formData.sentiment === 'Neutral') {
+            state.formData.sentiment = incomingSent;
+          }
+        }
+
+        // Materials & Samples: If not removing, merge cleanly without duplicates
+        if (!isRemoval) {
           const mat = ext.materials_shared || ext.materialsShared;
-          if (Array.isArray(mat)) state.formData.materialsShared = mat;
-          else if (typeof mat === 'string' && !state.formData.materialsShared.includes(mat)) {
-            state.formData.materialsShared.push(mat);
+          if (mat) {
+            const matList = Array.isArray(mat) ? mat : [mat];
+            matList.forEach((item) => {
+              const cleanItem = String(item).trim();
+              if (!isJunk(cleanItem) && !state.formData.materialsShared.includes(cleanItem)) {
+                state.formData.materialsShared.push(cleanItem);
+              }
+            });
           }
-        }
-        if (ext.samples_distributed || ext.samplesDistributed || ext.samples) {
+
           const samp = ext.samples_distributed || ext.samplesDistributed || ext.samples;
-          if (Array.isArray(samp)) state.formData.samplesDistributed = samp;
-          else if (typeof samp === 'string' && !state.formData.samplesDistributed.includes(samp)) {
-            state.formData.samplesDistributed.push(samp);
+          if (samp) {
+            const sampList = Array.isArray(samp) ? samp : [samp];
+            sampList.forEach((item) => {
+              const cleanItem = String(item).trim();
+              if (!isJunk(cleanItem) && !state.formData.samplesDistributed.includes(cleanItem)) {
+                state.formData.samplesDistributed.push(cleanItem);
+              }
+            });
           }
         }
 
         // =================================================================
-        // 2. SMART CLIENT-SIDE HEURISTIC FALLBACKS (INSTANT UX MAGIC)
+        // 4. CLIENT-SIDE HEURISTICS (INSTANT OVERRIDE SUPPORT)
         // =================================================================
-        // Auto-extract Doctor name from chat text if not already filled
-        if (!state.formData.hcpName) {
+        if (isCorrection && lowerMsg.includes('dr')) {
           const drMatch = userText.match(/(Dr\.|Doctor|Prof\.|Professor)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+)?)/i);
-          if (drMatch) state.formData.hcpName = `${drMatch[1]} ${drMatch[2]}`;
+          if (drMatch && lowerMsg.includes('name')) state.formData.hcpName = `${drMatch[1]} ${drMatch[2]}`;
         }
-
-        // Auto-detect sentiment
-        if (lowerMsg.includes('positive') || lowerMsg.includes('great') || lowerMsg.includes('happy') || lowerMsg.includes('receptive') || (ext.sentiment && ext.sentiment.toLowerCase().includes('pos'))) {
-          state.formData.sentiment = 'Positive';
-        } else if (lowerMsg.includes('negative') || lowerMsg.includes('skeptical') || lowerMsg.includes('concerned') || lowerMsg.includes('refused') || (ext.sentiment && ext.sentiment.toLowerCase().includes('neg'))) {
-          state.formData.sentiment = 'Negative';
-        } else if (ext.sentiment) {
-          state.formData.sentiment = 'Neutral';
-        }
-
-        // Auto-detect samples mentioned in text if tool didn't catch it
-        if (lowerMsg.includes('sample') || lowerMsg.includes('box') || lowerMsg.includes('pack')) {
-          const sampleMatch = userText.match(/(\d+\s*(?:boxes|packs|samples)?\s*(?:of\s*)?[A-Z][a-zA-Z0-9\s]+)/i);
-          if (sampleMatch && !state.formData.samplesDistributed.includes(sampleMatch[0].trim())) {
-            state.formData.samplesDistributed.push(sampleMatch[0].trim());
-          }
-        }
+        if (lowerMsg.includes('positive') || lowerMsg.includes('receptive')) state.formData.sentiment = 'Positive';
+        else if (lowerMsg.includes('negative') || lowerMsg.includes('skeptical') || lowerMsg.includes('refused')) state.formData.sentiment = 'Negative';
 
         // =================================================================
-        // 3. PARSE DYNAMIC FOLLOW-UP SUGGESTIONS
+        // 5. PARSE DYNAMIC FOLLOW-UP SUGGESTIONS
         // =================================================================
         if (rawAiText.includes('SUGGESTIONS:')) {
           const parts = rawAiText.split('SUGGESTIONS:');
@@ -225,10 +286,7 @@ const interactionSlice = createSlice({
             .filter((line) => line.startsWith('+') || line.startsWith('-'))
             .map((line) => (line.startsWith('+') ? line : `+ ${line.substring(1).trim()}`));
             
-          if (dynamicSuggestions.length > 0) {
-            state.aiSuggestions = dynamicSuggestions;
-          }
-          
+          if (dynamicSuggestions.length > 0) state.aiSuggestions = dynamicSuggestions;
           state.chatMessages.push({ sender: 'ai', text: cleanChatText });
         } else {
           state.chatMessages.push({ sender: 'ai', text: rawAiText });

@@ -19,6 +19,10 @@ class LogInteractionInput(BaseModel):
     interaction_type: Optional[str] = Field(default="Meeting", description="Type: Meeting, Virtual Call, Sample Drop, Email / Phone")
     outcomes: Optional[str] = Field(default=None, description="Agreed outcomes or next steps")
     follow_up_actions: Optional[str] = Field(default=None, description="Tasks or follow-up actions required")
+    is_correction: Optional[bool] = Field(
+        default=False, 
+        description="Set to True ONLY if the user is explicitly correcting, changing, replacing, or removing a previously stated detail (e.g., 'actually change name to Dr. Patel', 'remove brochure', 'sentiment was negative not positive')."
+    )
     
     # ⚠️ ADD Union[List[str], str] HERE so Pydantic never crashes when Groq sends a string!
     materials_shared: Optional[Union[List[str], str]] = Field(default=None, description="List of brochures/materials shared. Pass empty list [] if none.")
@@ -32,13 +36,49 @@ def log_interaction_tool(
     interaction_type: str = "Meeting",
     outcomes: Optional[str] = None,
     follow_up_actions: Optional[str] = None,
-    materials_shared: Optional[List[str]] = None,
-    samples_distributed: Optional[List[str]] = None
+    materials_shared: Optional[Union[List[str], str]] = None,
+    samples_distributed: Optional[Union[List[str], str]] = None,
+    is_correction: bool = False
 ) -> str:
     """
     Captures and logs a new HCP interaction into the CRM PostgreSQL database. 
     Use this tool whenever the field rep describes a meeting, sample drop, or conversation.
     """
+    # =========================================================================
+    # 1. SANITIZE LLM INPUTS BEFORE DATABASE INSERTION
+    # =========================================================================
+    
+    # Clean up materials_shared (if LLM passed string "null" or a single item like "Brochure.pdf")
+    if isinstance(materials_shared, str):
+        if materials_shared.strip().lower() in ["null", "none", "n/a", "", "empty", "0"]:
+            clean_materials = []
+        else:
+            clean_materials = [materials_shared.strip()]
+    elif isinstance(materials_shared, list):
+        clean_materials = [str(item) for item in materials_shared if str(item).strip().lower() not in ["null", "none", "n/a"]]
+    else:
+        clean_materials = []
+
+    # Clean up samples_distributed (if LLM passed string "null")
+    if isinstance(samples_distributed, str):
+        if samples_distributed.strip().lower() in ["null", "none", "n/a", "", "empty", "0"]:
+            clean_samples = []
+        else:
+            clean_samples = [samples_distributed.strip()]
+    elif isinstance(samples_distributed, list):
+        clean_samples = [str(item) for item in samples_distributed if str(item).strip().lower() not in ["null", "none", "n/a"]]
+    else:
+        clean_samples = []
+
+    # Clean up text fields if LLM typed "null" as a literal string
+    if outcomes and outcomes.strip().lower() in ["null", "none", "n/a"]:
+        outcomes = ""
+    if follow_up_actions and follow_up_actions.strip().lower() in ["null", "none", "n/a"]:
+        follow_up_actions = ""
+
+    # =========================================================================
+    # 2. DATABASE INSERTION LOGIC
+    # =========================================================================
     db = SessionLocal()
     try:
         new_log = InteractionLog(
@@ -48,10 +88,10 @@ def log_interaction_tool(
             time=datetime.datetime.now().strftime("%H:%M"),
             topics_discussed=topics_discussed,
             sentiment=sentiment,
-            outcomes=outcomes,
-            follow_up_actions=follow_up_actions,
-            materials_shared=materials_shared or [],
-            samples_distributed=samples_distributed or [],
+            outcomes=outcomes or "",
+            follow_up_actions=follow_up_actions or "",
+            materials_shared=clean_materials,
+            samples_distributed=clean_samples,
             logging_method="Conversational AI"
         )
         db.add(new_log)

@@ -7,7 +7,7 @@ from langchain_core.messages import HumanMessage
 
 # Import our local modules
 from database import get_db, init_db, InteractionLog, HCPProfile
-from graph import crm_agent_graph
+from graph import crm_agent_graph as app_graph
 
 # Initialize FastAPI application
 app = FastAPI(
