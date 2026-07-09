@@ -8,12 +8,17 @@ import {
   addMaterial,
   removeMaterial,
   addSample,
-  removeSample
+  removeSample,
+  undo, // <--- 1. ADDED UNDO ACTION
+  redo  // <--- 1. ADDED REDO ACTION
 } from '../store/interactionSlice';
 
 export default function LogInteractionScreen() {
   const dispatch = useDispatch();
-  const { formData, aiSuggestions, chatMessages, status } = useSelector((state) => state.interaction);
+  
+  // 2. EXTRACTED HISTORY (PAST & FUTURE) FROM REDUX STATE
+  const { formData, aiSuggestions, chatMessages, status, history } = useSelector((state) => state.interaction);
+  const { past = [], future = [] } = history || {};
   
   const [chatInput, setChatInput] = useState('');
   // Local state for toggling form item inputs
@@ -323,12 +328,64 @@ export default function LogInteractionScreen() {
 
         {/* ================= RIGHT PANEL: AI ASSISTANT ================= */}
         <div className="panel-card ai-sidebar">
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, color: '#2563eb', fontSize: '0.95rem' }}>
-              <span>🤖 AI Assistant</span>
+          
+          {/* 3. UPDATED HEADER WITH UNDO & REDO CONTROLS */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '1rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.75rem' }}>
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 600, color: '#2563eb', fontSize: '0.95rem' }}>
+                <span>🤖 AI Assistant</span>
+              </div>
+              <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                Log interaction via chat
+              </div>
             </div>
-            <div style={{ fontSize: '0.8rem', color: '#64748b', marginBottom: '1rem' }}>
-              Log interaction via chat
+
+            {/* TIME TRAVEL CONTROLS */}
+            <div style={{ display: 'flex', gap: '0.4rem' }}>
+              <button
+                type="button"
+                onClick={() => dispatch(undo())}
+                disabled={past.length === 0}
+                style={{
+                  padding: '0.25rem 0.5rem',
+                  borderRadius: '0.375rem',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: past.length === 0 ? '#f8fafc' : '#ffffff',
+                  color: past.length === 0 ? '#94a3b8' : '#334155',
+                  cursor: past.length === 0 ? 'not-allowed' : 'pointer',
+                  fontWeight: '600',
+                  fontSize: '0.75rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                  transition: 'all 0.15s ease'
+                }}
+                title="Undo last chat turn"
+              >
+                ↩️ Undo
+              </button>
+              <button
+                type="button"
+                onClick={() => dispatch(redo())}
+                disabled={future.length === 0}
+                style={{
+                  padding: '0.25rem 0.5rem',
+                  borderRadius: '0.375rem',
+                  border: '1px solid #cbd5e1',
+                  backgroundColor: future.length === 0 ? '#f8fafc' : '#ffffff',
+                  color: future.length === 0 ? '#94a3b8' : '#334155',
+                  cursor: future.length === 0 ? 'not-allowed' : 'pointer',
+                  fontWeight: '600',
+                  fontSize: '0.75rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.25rem',
+                  transition: 'all 0.15s ease'
+                }}
+                title="Redo chat turn"
+              >
+                Redo ↪️
+              </button>
             </div>
           </div>
 

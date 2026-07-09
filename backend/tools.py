@@ -50,18 +50,15 @@ def log_interaction_tool(
     outcomes: Optional[str] = None,
     follow_up_actions: Optional[str] = None,
     materials_shared: Optional[Union[List[str], str]] = None,
-    samples_distributed: Optional[Union[List[str], str]] = None,
-    is_correction: bool = False
+    samples_distributed: Optional[Union[List[str], str]] = None
 ) -> str:
-    """
-    Captures and logs a new HCP interaction into the CRM PostgreSQL database. 
-    Use this tool whenever the field rep describes a meeting, sample drop, or conversation.
-    """
+    """Captures and logs a new HCP interaction into the CRM PostgreSQL database."""
     clean_materials = clean_list_input(materials_shared)
     clean_samples = clean_list_input(samples_distributed)
 
     db = SessionLocal()
     try:
+        # 1. Save the interaction log
         new_log = InteractionLog(
             hcp_name=hcp_name,
             interaction_type=interaction_type,
@@ -77,12 +74,24 @@ def log_interaction_tool(
             logging_method="Conversational AI"
         )
         db.add(new_log)
+        
+        # 2. AUTO-CREATE PROFILE if doctor doesn't exist yet!
+        existing_profile = db.query(HCPProfile).filter(HCPProfile.name.ilike(f"%{hcp_name}%")).first()
+        if not existing_profile:
+            new_profile = HCPProfile(
+                name=hcp_name,
+                specialty="General Practice / Specialist",
+                preferences="Prefer concise clinical data.",
+                history=f"Initial interaction logged via AI Assistant on {datetime.date.today().strftime('%Y-%m-%d')}."
+            )
+            db.add(new_profile)
+
         db.commit()
         db.refresh(new_log)
-        return f"SUCCESS: Logged interaction #{new_log.id} for {hcp_name}. Sentiment recorded as '{sentiment}'."
+        return f"SUCCESS: Logged interaction #{new_log.id} for {hcp_name}. Sentiment: '{sentiment}'."
     except Exception as e:
         db.rollback()
-        return f"ERROR: Failed to save interaction log to database: {str(e)}"
+        return f"ERROR: Failed to save interaction log: {str(e)}"
     finally:
         db.close()
 
@@ -170,28 +179,25 @@ def edit_interaction_tool(
 class GetHCPProfileInput(BaseModel):
     hcp_name: str = Field(description="The name or partial name of the prescriber (e.g., 'Smith', 'Sharma').")
 
-@tool("get_hcp_profile_tool", args_schema=GetHCPProfileInput)
+@tool("get_hcp_profile_tool")
 def get_hcp_profile_tool(hcp_name: str) -> str:
-    """
-    Retrieves prescriber background details (specialty, tier, hospital, preferences) from the database.
-    Use this tool before logging an interaction to gather context or check communication preferences.
-    """
+    """Retrieves historical interaction data and preferences for an HCP from PostgreSQL."""
     db = SessionLocal()
     try:
+        # 1. Search the static HCP Profile table
         profile = db.query(HCPProfile).filter(HCPProfile.name.ilike(f"%{hcp_name}%")).first()
-        if not profile:
-            return f"No existing profile found for '{hcp_name}'. Treat as a new contact."
+        if profile:
+            return f"PROFILE FOUND for {profile.name}: Specialty: {profile.specialty}. Preferences: {profile.preferences}. Historical Context: {profile.history}"
         
-        info = {
-            "Name": profile.name,
-            "Specialty": profile.specialty,
-            "Tier": profile.tier,
-            "Hospital": profile.hospital,
-            "Notes & Preferences": profile.notes
-        }
-        return f"HCP Profile Found: {json.dumps(info)}"
+        # 2. If not in profiles, search SAVED INTERACTION LOGS!
+        past_logs = db.query(InteractionLog).filter(InteractionLog.hcp_name.ilike(f"%{hcp_name}%")).order_by(InteractionLog.id.desc()).all()
+        if past_logs:
+            latest = past_logs[0]
+            return f"SAVED LOGS FOUND for {latest.hcp_name}: You have logged {len(past_logs)} previous interaction(s) with this HCP. Most recent meeting on {latest.date}: Discussed '{latest.topics_discussed}', observed '{latest.sentiment}' sentiment, and distributed samples: {latest.samples_distributed}."
+            
+        return f"No existing profile or past interaction logs found for '{hcp_name}'. Treat as a new contact."
     except Exception as e:
-        return f"ERROR: Could not query HCP profile: {str(e)}"
+        return f"ERROR querying PostgreSQL: {str(e)}"
     finally:
         db.close()
 

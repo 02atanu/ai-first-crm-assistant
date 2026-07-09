@@ -4,6 +4,8 @@ from pydantic import BaseModel, Field
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from langchain_core.messages import HumanMessage
+import re
+import json
 
 # Import our local modules
 from database import get_db, init_db, InteractionLog, HCPProfile
@@ -81,17 +83,38 @@ async def handle_chat_log(payload: ChatRequest):
         # Grab the final text reply from the AI
         final_msg = result["messages"][-1].content
         
-        # Automatically capture any structured data the AI extracted during tool calling!
+        # 1. Standard Tool Call Extraction
         extracted_data = {}
         for msg in result["messages"]:
             if hasattr(msg, "tool_calls") and msg.tool_calls:
                 for tc in msg.tool_calls:
                     if isinstance(tc.get("args"), dict):
                         extracted_data.update(tc["args"])
+
+        # =====================================================================
+        # 2. SYNTAX RESCUE FILTER (Intercepts Groq <function> hallucinations!)
+        # =====================================================================
+        if "<function" in final_msg:
+            # Find all JSON blocks inside <function...>JSON</function>
+            raw_jsons = re.findall(r'<function[^>]*>(.*?)</function>', final_msg, re.DOTALL)
+            for raw_json in raw_jsons:
+                try:
+                    clean_json = json.loads(raw_json.strip())
+                    if isinstance(clean_json, dict):
+                        extracted_data.update(clean_json)
+                except Exception:
+                    pass
+            
+            # Strip the ugly <function> tags out of the chat text sent to the UI!
+            final_msg = re.sub(r'<function[^>]*>.*?</function>', '', final_msg, flags=re.DOTALL).strip()
+            
+            # If stripping left an empty message, provide a clean human response
+            if not final_msg:
+                final_msg = "I've processed your update and adjusted your interaction log details accordingly!"
         
         return {
             "agent_response": final_msg,
-            "extracted_data": extracted_data  # <--- Now the UI receives the structured fields!
+            "extracted_data": extracted_data  # Now the UI receives rescued fields cleanly!
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -102,7 +125,6 @@ async def save_structured_interaction(payload: StructuredFormRequest, db: Sessio
     """
     Fallback Deterministic Endpoint:
     Saves form data directly into PostgreSQL without LLM inference.
-    Maps frontend camelCase JSON keys to backend snake_case database columns.
     """
     try:
         new_log = InteractionLog(
@@ -120,6 +142,18 @@ async def save_structured_interaction(payload: StructuredFormRequest, db: Sessio
             logging_method="Structured Form"
         )
         db.add(new_log)
+        
+        # AUTO-CREATE PROFILE ON MANUAL SAVE!
+        existing_profile = db.query(HCPProfile).filter(HCPProfile.name.ilike(f"%{payload.hcpName}%")).first()
+        if not existing_profile and payload.hcpName.trim():
+            new_profile = HCPProfile(
+                name=payload.hcpName,
+                specialty="General Practice / Specialist",
+                preferences="Logged via Structured UI Form.",
+                history=f"Interaction saved on {payload.date}."
+            )
+            db.add(new_profile)
+
         db.commit()
         db.refresh(new_log)
         
@@ -131,7 +165,6 @@ async def save_structured_interaction(payload: StructuredFormRequest, db: Sessio
     except Exception as e:
         db.rollback()
         raise HTTPException(status_code=500, detail=f"Database Error: {str(e)}")
-
 
 @app.get("/api/v1/logs")
 async def get_recent_logs(limit: int = 10, db: Session = Depends(get_db)):
